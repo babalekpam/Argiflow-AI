@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Mail, BarChart3, FileText } from "lucide-react";
+import { Mail, BarChart3, FileText, Megaphone } from "lucide-react";
 import EmailSmsPage from "./email-sms";
 import EmailDashboard from "./email-dashboard";
 import EmailLogsPage from "./email-logs";
+import EmailCampaignsPage from "./email-campaigns";
 
 export default function UnifiedEmailPage() {
   const [tab, setTab] = useState("outreach");
@@ -21,6 +22,10 @@ export default function UnifiedEmailPage() {
               <Mail className="w-4 h-4" />
               Outreach
             </TabsTrigger>
+            <TabsTrigger value="campaigns" className="gap-2" data-testid="tab-campaigns">
+              <Megaphone className="w-4 h-4" />
+              Campaigns
+            </TabsTrigger>
             <TabsTrigger value="quotas" className="gap-2" data-testid="tab-quotas">
               <BarChart3 className="w-4 h-4" />
               Quotas & Sending
@@ -31,6 +36,7 @@ export default function UnifiedEmailPage() {
             </TabsTrigger>
           </TabsList>
           <TabsContent value="outreach"><EmailSmsPage /></TabsContent>
+          <TabsContent value="campaigns"><EmailCampaignsPage /></TabsContent>
           <TabsContent value="quotas"><EmailDashboard /></TabsContent>
           <TabsContent value="logs"><EmailLogsPage /></TabsContent>
         </Tabs>
@@ -38,3 +44,4 @@ export default function UnifiedEmailPage() {
     </div>
   );
 }
+

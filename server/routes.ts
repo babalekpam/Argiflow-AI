@@ -47,6 +47,7 @@ import { getTemplateInstructions, detectSpecialty, getFollowUpForSpecialty, TRAC
 import postalRoutes from "./postal-routes";
 import postalService from "./postal";
 import emailQuotaRoutes from "./email-quota-routes";
+import emailCampaignRoutes from "./email-campaign-routes";
 
 let tavilyRateLimitedUntil = 0;
 
@@ -9380,6 +9381,7 @@ The ArgiFlow Team`;
   startAutopilotScheduler();
   app.use("/api/postal", postalRoutes);
   app.use("/api/email", emailQuotaRoutes);
+  app.use("/api/email-campaigns", emailCampaignRoutes);
   app.use("/api/domains", domainRoutes);
 
   app.get("/api/test-email", async (req, res) => {
@@ -11521,4 +11523,5 @@ async function ensureAllUsersProLifetime() {
     console.error("Error ensuring all users Pro lifetime:", err);
   }
 }
+
 
