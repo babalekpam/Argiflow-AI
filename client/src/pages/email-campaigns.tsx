@@ -3,11 +3,11 @@ import { useQuery, useMutation } from "@tanstack/react-query";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Mail, Send, Loader2, Check, ImagePlus, Users } from "lucide-react";
-import { useAuth } from "@/hooks/use-auth";
 
 const STATUS_OPTIONS = [
   { value: "all", label: "All leads" },
@@ -27,7 +27,8 @@ interface SendSummary {
 }
 
 export default function EmailCampaignsPage() {
-  const { user } = useAuth();
+  const [dialog, setDialog] = useState<"test" | "campaign" | null>(null);
+  const [testEmail, setTestEmail] = useState("info@track-med.com");
   const [name, setName] = useState("");
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
@@ -95,18 +96,16 @@ export default function EmailCampaignsPage() {
   };
 
   const handleTest = () => {
-    const addr = window.prompt("Send a test email to:", user?.email || "");
+    const addr = testEmail.trim();
     if (!addr) return;
+    setDialog(null);
     setTestResult(null);
     testMutation.mutate(addr);
   };
 
   const handleSend = () => {
     if (!recipientCount) return;
-    const ok = window.confirm(
-      `Send "${name}" to ${recipientCount} recipient${recipientCount === 1 ? "" : "s"} now? This cannot be undone.`,
-    );
-    if (!ok) return;
+    setDialog(null);
     setSendSummary(null);
     setSendError(null);
     sendMutation.mutate();
@@ -202,7 +201,10 @@ export default function EmailCampaignsPage() {
             <Button
               type="button"
               variant="outline"
-              onClick={handleTest}
+              onClick={() => {
+                setTestEmail("info@track-med.com");
+                setDialog("test");
+              }}
               disabled={!canTest}
               className="border-slate-600 text-slate-200"
               data-testid="button-send-test"
@@ -215,7 +217,7 @@ export default function EmailCampaignsPage() {
             </Button>
             <Button
               type="button"
-              onClick={handleSend}
+              onClick={() => setDialog("campaign")}
               disabled={!canSend}
               className="bg-sky-500 hover:bg-sky-600 text-white"
               data-testid="button-send-campaign"
@@ -253,6 +255,35 @@ export default function EmailCampaignsPage() {
           )}
         </CardContent>
       </Card>
+      <Dialog open={dialog !== null} onOpenChange={open => { if (!open) setDialog(null); }}>
+        <DialogContent className="bg-slate-800 border-slate-700 text-white">
+          <DialogHeader>
+            <DialogTitle>{dialog === "test" ? "Send test email" : "Send campaign"}</DialogTitle>
+            <DialogDescription className="text-slate-300">
+              {dialog === "test"
+                ? "Enter the email address for this test."
+                : `Send "${name}" to ${recipientCount} recipient${recipientCount === 1 ? "" : "s"} now? This cannot be undone.`}
+            </DialogDescription>
+          </DialogHeader>
+          {dialog === "test" && (
+            <Input
+              type="email"
+              aria-label="Test email address"
+              value={testEmail}
+              onChange={e => setTestEmail(e.target.value)}
+              className="bg-slate-700/50 border-slate-600 text-white"
+            />
+          )}
+          <DialogFooter>
+            <Button type="button" variant="ghost" onClick={() => setDialog(null)}>Cancel</Button>
+            {dialog === "test" ? (
+              <Button type="button" disabled={!canTest || !testEmail.trim()} onClick={handleTest}>Send test</Button>
+            ) : (
+              <Button type="button" disabled={!canSend} onClick={handleSend}>Send</Button>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

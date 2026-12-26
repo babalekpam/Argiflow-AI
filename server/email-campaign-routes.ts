@@ -159,8 +159,10 @@ async function logCampaignEmail(data: {
       errorMessage: data.errorMessage || null,
       sentAt: data.status === "sent" ? new Date() : null,
     });
+    return true;
   } catch (err: any) {
     console.error("[EmailCampaign] Failed to log email:", err.message);
+    return false;
   }
 }
 
@@ -203,7 +205,7 @@ router.post("/send", requireAuth, async (req: any, res) => {
         plainBody,
         tag: "campaign-test",
       });
-      await logCampaignEmail({
+      const logged = await logCampaignEmail({
         userId,
         recipientEmail: parsed.data.testEmail,
         subject,
@@ -211,10 +213,11 @@ router.post("/send", requireAuth, async (req: any, res) => {
         status: result.success ? "sent" : "failed",
         errorMessage: result.success ? null : result.error,
       });
+      const logError = logged ? undefined : "Failed to save the test email log.";
       if (result.quotaError) {
-        return res.status(429).json({ error: result.error, quotaExceeded: true });
+        return res.status(429).json({ error: result.error, quotaExceeded: true, logged, logError });
       }
-      return res.json({ success: result.success, test: true, error: result.error });
+      return res.json({ success: result.success, test: true, error: result.error, logged, logError });
     }
 
     const { recipients, skipped } = await resolveRecipients(userId, audience);
@@ -225,6 +228,7 @@ router.post("/send", requireAuth, async (req: any, res) => {
     let sent = 0;
     let failed = 0;
     let notSent = 0;
+    let logFailures = 0;
     let quotaExceeded = false;
 
     for (let i = 0; i < recipients.length; i++) {
@@ -254,7 +258,7 @@ router.post("/send", requireAuth, async (req: any, res) => {
       } else {
         failed++;
       }
-      await logCampaignEmail({
+      const logged = await logCampaignEmail({
         userId,
         leadId: recipient.leadId,
         recipientEmail: recipient.email,
@@ -264,6 +268,8 @@ router.post("/send", requireAuth, async (req: any, res) => {
         status: result.success ? "sent" : "failed",
         errorMessage: result.success ? null : result.error,
       });
+
+      if (!logged) logFailures++;
 
       if (SEND_DELAY_MS > 0 && i < recipients.length - 1) {
         await new Promise(r => setTimeout(r, SEND_DELAY_MS));
@@ -281,6 +287,8 @@ router.post("/send", requireAuth, async (req: any, res) => {
       failed,
       skipped: skipped + notSent,
       quotaExceeded,
+      logged: logFailures === 0,
+      logError: logFailures ? `Failed to save ${logFailures} campaign email log(s).` : undefined,
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
