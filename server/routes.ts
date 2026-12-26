@@ -1,6 +1,8 @@
 import type { Express, RequestHandler } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
+import { calculateEngagement, classifyEngagementEvent } from "./engagement";
+import { refreshLeadEngagement } from "./engagement-refresh";
 import { db } from "./db";
 import { registerTrackerPublicRoutes, registerTrackerDashboardRoutes } from "./tracker-routes";
 import { classifyEngagementEvent } from "./engagement";
@@ -57,6 +59,7 @@ import {
 } from "@shared/trackmed-credit-offer";
 import { sendViaSmtp } from "./smtp";
 import emailQuotaRoutes from "./email-quota-routes";
+import emailCampaignRoutes from "./email-campaign-routes";
 import { isEmailSuppressed, isExplicitOptOutText, isValidRecipientEmail, suppressEmail } from "./email-suppression";
 import {
   establishUserSession,
@@ -1700,6 +1703,11 @@ async function sendOutreachEmailInternal(lead: any, userSettings: any, user: any
       return { success: false, error: reason, requiresReview: true };
     }
   }
+
+  // One id per send, threaded into the pixel/click URLs and the
+  // email_logs row so engagement events attribute to this message.
+  const trackingMessageId = randomUUID();
+  const attribution: TrackingAttribution = { messageId: trackingMessageId };
 
   let htmlBody: string;
   let plainText: string;
@@ -7570,6 +7578,15 @@ CRITICAL: You MUST call generate_leads with ALL leads in a single call. Use agen
   });
 
   // ---- EMAIL TRACKING (public endpoints — no auth, hit from email clients) ----
+  //
+  // Scoring, bot classification and counter derivation live in
+  // ./engagement (pure, unit-tested) and ./engagement-refresh (the one
+  // derivation from the email_events log). They used to be three
+  // divergent local copies — the endpoints incremented counters in JS,
+  // the startup repair recounted events WITHOUT the bot filter, the
+  // recalculate endpoint recounted WITH it — so the same lead showed
+  // different numbers depending on which path ran last. Do not
+  // re-introduce local copies.
 
   const TRACKING_PIXEL = Buffer.from(
     "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
@@ -7673,6 +7690,14 @@ CRITICAL: You MUST call generate_leads with ALL leads in a single call. Use agen
             leadId: lead.id,
             userId: lead.userId,
             eventType: "click",
+            campaignId,
+            messageId,
+            linkUrl: safeUrl,
+            isBot: classification.isBot,
+            botReason: classification.reason,
+            ipAddress: ip,
+            userAgent: ua || null,
+            // metadata.url kept for the legacy timeline reader.
             metadata: JSON.stringify({ url: safeUrl || "unknown" }),
             ipAddress,
             userAgent: userAgent || null,
@@ -10632,6 +10657,7 @@ The ArgiFlow Team`;
 
   startAutopilotScheduler();
   app.use("/api/email", emailQuotaRoutes);
+  app.use("/api/email-campaigns", emailCampaignRoutes);
   app.use("/api/domains", domainRoutes);
 
   // GET links must never send mail: navigation/prefetching isn't send consent.
