@@ -1704,10 +1704,6 @@ async function sendOutreachEmailInternal(lead: any, userSettings: any, user: any
     }
   }
 
-  // One id per send, threaded into the pixel/click URLs and the
-  // email_logs row so engagement events attribute to this message.
-  const trackingMessageId = randomUUID();
-  const attribution: TrackingAttribution = { messageId: trackingMessageId };
 
   let htmlBody: string;
   let plainText: string;
@@ -7690,15 +7686,6 @@ CRITICAL: You MUST call generate_leads with ALL leads in a single call. Use agen
             leadId: lead.id,
             userId: lead.userId,
             eventType: "click",
-            campaignId,
-            messageId,
-            linkUrl: safeUrl,
-            isBot: classification.isBot,
-            botReason: classification.reason,
-            ipAddress: ip,
-            userAgent: ua || null,
-            // metadata.url kept for the legacy timeline reader.
-            metadata: JSON.stringify({ url: safeUrl || "unknown" }),
             ipAddress,
             userAgent: userAgent || null,
             campaignId,
