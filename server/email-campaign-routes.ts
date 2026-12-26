@@ -1,7 +1,7 @@
 import { Router, type RequestHandler } from "express";
 import { z } from "zod";
 import { and, eq } from "drizzle-orm";
-import { db } from "./db";
+import { db, pool } from "./db";
 import { storage } from "./storage";
 import { emailLogs } from "@shared/schema";
 import quotaEngine from "./email-quota-engine";
@@ -221,75 +221,107 @@ router.post("/send", requireAuth, async (req: any, res) => {
     }
 
     const { recipients, skipped } = await resolveRecipients(userId, audience);
-    console.log(
-      `[EmailCampaign] "${name}" by user ${userId}: ${recipients.length} recipients, ${skipped} skipped before send`,
-    );
+    // Serialize starts across server instances without holding a transaction
+    // open over SMTP. Destroying this session releases its advisory lock.
+    const lock = await pool.connect();
+    let lockLost = false;
+    lock.on("error", () => { lockLost = true; });
+    let detached = false;
+    try {
+      const { rows } = await lock.query(
+        "SELECT pg_try_advisory_lock(hashtext($1), hashtext($2)) AS acquired",
+        [userId, subject],
+      );
+      if (!rows[0].acquired) {
+        return res.status(409).json({ started: false, error: "This campaign is already running." });
+      }
 
-    let sent = 0;
-    let failed = 0;
-    let notSent = 0;
-    let logFailures = 0;
-    let quotaExceeded = false;
-
-    for (let i = 0; i < recipients.length; i++) {
-      const recipient = recipients[i];
-      const result = await quotaEngine.sendEmailWithQuota({
-        userId,
-        to: recipient.email,
-        subject,
-        htmlBody,
-        plainBody,
-        tag: "campaign",
-        firstName: recipient.firstName,
-        lastName: recipient.lastName,
-        company: recipient.company,
+      const campaign = and(
+        eq(emailLogs.userId, userId),
+        eq(emailLogs.source, "campaign"),
+        eq(emailLogs.subject, subject),
+      );
+      const history = await db.select({
+        email: emailLogs.recipientEmail, status: emailLogs.status,
+      }).from(emailLogs).where(campaign);
+      const sentEmails = new Set<string>();
+      const failures = new Map<string, number>();
+      const unresolved = new Set<string>();
+      for (const row of history) {
+        const key = row.email.trim().toLowerCase();
+        if (row.status === "sent") sentEmails.add(key);
+        else if (row.status === "failed") failures.set(key, (failures.get(key) ?? 0) + 1);
+        else unresolved.add(key);
+      }
+      let alreadySent = 0;
+      const remaining = recipients.filter(({ email }) => {
+        const key = email.toLowerCase();
+        if (sentEmails.has(key)) {
+          alreadySent++;
+          return false;
+        }
+        return !unresolved.has(key) && (failures.get(key) ?? 0) < 2;
       });
 
-      if (result.quotaError) {
-        // Monthly quota reached mid-campaign: stop and count the
-        // remainder as not sent rather than failed.
-        quotaExceeded = true;
-        notSent = recipients.length - i;
-        break;
-      }
+      const runCampaign = async () => {
+        let sent = 0;
+        let failed = 0;
+        for (let i = 0; i < remaining.length; i++) {
+          const recipient = remaining[i];
+          if (lockLost) throw new Error("Campaign lock lost");
+          try {
+            // Claim before SMTP: an interrupted or uncertain handoff must
+            // not become eligible for an automatic retry on the next start.
+            const logged = await logCampaignEmail({
+              userId, leadId: recipient.leadId, recipientEmail: recipient.email,
+              recipientName: recipient.name, subject, source: "campaign", status: "pending",
+            });
+            if (!logged || lockLost) continue;
+            const claim = and(campaign, eq(emailLogs.recipientEmail, recipient.email),
+              eq(emailLogs.status, "pending"));
+            const result = await quotaEngine.sendEmailWithQuota({
+              userId, to: recipient.email, subject, htmlBody, plainBody, tag: "campaign",
+              firstName: recipient.firstName, lastName: recipient.lastName, company: recipient.company,
+            });
+            if (result.quotaError) {
+              // No send attempted; do not consume a retry.
+              await db.delete(emailLogs).where(claim);
+              break;
+            }
+            await db.update(emailLogs).set({
+              status: result.success ? "sent" : "failed",
+              errorMessage: result.success ? null : result.error || null,
+              sentAt: result.success ? new Date() : null,
+            }).where(claim);
+            if (result.success) sent++;
+            else failed++;
+          } catch (err) {
+            // The quota engine can throw after SMTP acceptance. Keep the
+            // pending claim for reconciliation rather than risking a duplicate.
+            console.error("[EmailCampaign] Unresolved send for lead", recipient.leadId, err);
+          }
+          if (SEND_DELAY_MS > 0 && i < remaining.length - 1) {
+            await new Promise(r => setTimeout(r, SEND_DELAY_MS));
+          }
+        }
+        console.log(`[EmailCampaign] "${name}" finished: sent=${sent} failed=${failed}`);
+      };
 
-      if (result.success) {
-        sent++;
-      } else {
-        failed++;
-      }
-      const logged = await logCampaignEmail({
-        userId,
-        leadId: recipient.leadId,
-        recipientEmail: recipient.email,
-        recipientName: recipient.name,
-        subject,
-        source: "campaign",
-        status: result.success ? "sent" : "failed",
-        errorMessage: result.success ? null : result.error,
+      res.status(202).json({
+        started: remaining.length > 0, total: recipients.length, alreadySent, remaining: remaining.length,
+        sent: 0, failed: 0, skipped: skipped + recipients.length - remaining.length,
       });
-
-      if (!logged) logFailures++;
-
-      if (SEND_DELAY_MS > 0 && i < recipients.length - 1) {
-        await new Promise(r => setTimeout(r, SEND_DELAY_MS));
+      if (remaining.length) {
+        detached = true;
+        setImmediate(() => {
+          void runCampaign()
+            .catch(err => console.error("[EmailCampaign] Background run stopped:", err))
+            .finally(() => lock.release(true));
+        });
       }
+    } finally {
+      if (!detached) lock.release(true);
     }
-
-    console.log(
-      `[EmailCampaign] "${name}" finished: sent=${sent} failed=${failed} skipped=${skipped + notSent} quotaExceeded=${quotaExceeded}`,
-    );
-
-    res.json({
-      success: failed === 0 && !quotaExceeded,
-      name,
-      sent,
-      failed,
-      skipped: skipped + notSent,
-      quotaExceeded,
-      logged: logFailures === 0,
-      logError: logFailures ? `Failed to save ${logFailures} campaign email log(s).` : undefined,
-    });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
